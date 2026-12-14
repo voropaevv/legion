@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS workers (
   fast_ends INTEGER NOT NULL DEFAULT 0,  -- planned ends in a row soon after start (reconcile.FAST_END)
   next_launch_at REAL,
   retire_at REAL,
+  verify_wait REAL,  -- seconds for the current job to grade its Trials after unassignment
   created_at REAL NOT NULL,
   last_error TEXT,  -- last launch failure or crash, shown by `legion status`
   last_seen REAL,  -- last poll / event post / heartbeat from the current job
@@ -241,7 +242,10 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
-        if "fast_ends" not in {r["name"] for r in self._q("PRAGMA table_info(workers)")}:
+        worker_columns = {r["name"] for r in self._q("PRAGMA table_info(workers)")}
+        if "verify_wait" not in worker_columns:
+            self._x("ALTER TABLE workers ADD COLUMN verify_wait REAL")
+        if "fast_ends" not in worker_columns:
             self._x("ALTER TABLE workers ADD COLUMN fast_ends INTEGER NOT NULL DEFAULT 0")
         if "tokens_incarnation" not in {r["name"] for r in self._q("PRAGMA table_info(agents)")}:
             self._x("ALTER TABLE agents ADD COLUMN tokens_incarnation TEXT")

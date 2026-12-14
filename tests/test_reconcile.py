@@ -234,12 +234,14 @@ def test_drained_completed_is_planned_restart(store, jobs, clock, tick):
     assert store.get_worker(W0)["fast_ends"] == 0
 
 
-def test_a_state_db_from_before_fast_ends_gets_the_column(tmp_path):
+def test_an_older_state_db_gets_missing_worker_columns(tmp_path):
     Store(tmp_path).close()
     with sqlite3.connect(tmp_path / DB_NAME) as db:
         db.execute("ALTER TABLE workers DROP COLUMN fast_ends")
+        db.execute("ALTER TABLE workers DROP COLUMN verify_wait")
     store = Store(tmp_path)
     store.insert_worker(W0, "demo", "researcher", 0, 0.0)
+    assert store.get_worker(W0)["verify_wait"] is None
     store.update_worker(W0, fast_ends=2)
     assert store.get_worker(W0)["fast_ends"] == 2
 
@@ -399,6 +401,28 @@ def test_scale_down_unassigns_highest_and_cancels_empty_workers(store, jobs, clo
     tick()
     assert job1 in jobs.cancels and store.get_worker(W1) is None
     assert store.get_worker(W0) is not None and jobs.job_for(W0) not in jobs.cancels
+
+
+@pytest.mark.parametrize("readopt", [False, True])
+def test_removed_type_keeps_its_verifier_wait(store, jobs, clock, tick, readopt):
+    harbor = {**HARBOR, "task": {**HARBOR["task"], "verify_wait": 1560.0}}
+    researcher = {"replicas": 1, "harbor": harbor}
+    store.put_swarm(make_spec(researcher=researcher, writer={"replicas": 0}), 0)
+    tick()
+    job = jobs.job_for(W0)
+    store.put_swarm(make_spec(writer={"replicas": 0}), 0)
+    if readopt:  # controller restored without the worker row, after the type was removed
+        store.delete_worker(W0)
+        rebuild_from_jobs(store, jobs, clock())
+    tick()
+    assert store.get_worker(W0)["retire_at"] == clock().timestamp() + 1560 + RETIRE_GRACE
+    clock.advance(1560 + RETIRE_GRACE - 1)
+    heartbeat(store, clock, W0, [], draining=True)
+    tick()
+    assert job not in jobs.cancels
+    clock.advance(1)
+    tick()
+    assert job in jobs.cancels and store.get_worker(W0) is None
 
 
 @pytest.mark.parametrize("verify_wait", [None, 1560.0])

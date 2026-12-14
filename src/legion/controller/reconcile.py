@@ -534,7 +534,9 @@ def _reconcile_type(p: _Pass, spec: SwarmSpec, type_name: str, ts: TypeSpec | No
             # its unassigned agents' Trials are graded first (their verify wait), then it syncs;
             # a deleted swarm's types are still in its spec (`ts` is None while it is removing)
             typed = ts or spec.types.get(type_name)
-            verify = typed.harbor.verify_wait if typed is not None and typed.harbor else VERIFY_WAIT
+            # A removed type is gone from the spec. Use the wait saved with the job instead.
+            verify = (typed.harbor.verify_wait if typed is not None and typed.harbor
+                      else w["verify_wait"] or VERIFY_WAIT)
             store.update_worker(w["id"], retire_at=p.now + verify + RETIRE_GRACE)
             p.act("retire", w["id"])
         elif p.now >= w["retire_at"]:
@@ -858,8 +860,10 @@ def _launch(p: _Pass, spec: SwarmSpec, type_name: str, ts: TypeSpec, w: Row) -> 
         if run_id is None:
             run_id = uuid.uuid4().hex
             store.put_control(spec.swarm, "run_identity", run_id)
+    verify_wait = ts.harbor.verify_wait if ts.harbor else VERIFY_WAIT
     env = {
         **ts.env,
+        "LEGION_VERIFY_WAIT": str(verify_wait),
         "LEGION_RUN_ID": run_id,
         "LEGION_URL": s.public_url,
         "WORKER_ID": wid,
@@ -918,6 +922,7 @@ def _launch(p: _Pass, spec: SwarmSpec, type_name: str, ts: TypeSpec, w: Row) -> 
     store.update_worker(
         wid,
         job_id=job_id,
+        verify_wait=verify_wait,
         incarnation=incarnation,
         launched_at=p.now,
         started_at=None,
@@ -1084,9 +1089,20 @@ def rebuild_from_jobs(store: Store, jobs: JobsClient, now: datetime) -> list[Act
             deadline = None
             if j.env.get("DEADLINE"):
                 deadline = datetime.fromisoformat(j.env["DEADLINE"]).timestamp()
+            # A restored checkpoint may predate this job. Never reuse another job's wait.
+            verify_wait = w["verify_wait"] if w["job_id"] == j.job_id else None
+            if wait := j.env.get("LEGION_VERIFY_WAIT"):
+                try:
+                    seconds = float(wait)
+                except ValueError:
+                    pass
+                else:
+                    if math.isfinite(seconds) and seconds > 0:
+                        verify_wait = seconds
             store.update_worker(
                 wid,
                 job_id=j.job_id,
+                verify_wait=verify_wait,
                 incarnation=j.env.get("WORKER_INCARNATION"),
                 deadline=deadline or w["deadline"],
                 launched_at=w["launched_at"] or t,
