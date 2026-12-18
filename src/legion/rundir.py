@@ -887,6 +887,20 @@ def check_world(spec: SwarmSpec, env: Mapping[str, str], run_dir: Path) -> Check
     from legion.world.protocol import WORLD_HOST_VAR, fill_host
 
     w = spec.world
+    if w is None:
+        # compile_spec copies the same resources to every Harbor role. Check the world once.
+        for ts in spec.types.values():
+            resource = ts.harbor and ts.harbor.resources.get("world")
+            if not resource or not resource.get("url"):
+                continue
+            # Only load the worker dependencies for a Harbor world with a server.
+            from legion.harbor.builtin.resources.world import Options as WorldOptions
+
+            try:
+                w = WorldOptions.model_validate(resource)
+            except ValidationError:
+                return Check("world", False, "invalid resources.world configuration")
+            break
     if w is None or not w.url:
         return Check("world", None, "no world.url")
     url = w.url

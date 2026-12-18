@@ -22,7 +22,7 @@ from legion.models import PreflightReport, PreflightResult
 from legion.ops import read_spec
 from legion.specrender import read_env_file
 
-from .conftest import FAKE_INFERENCE, HB
+from .conftest import FAKE_INFERENCE, HB, make_spec
 
 runner = CliRunner()
 SPEC = {
@@ -586,6 +586,21 @@ def test_world_conformance_when_up(tmp_path, monkeypatch):
         c = rundir.check_world(spec, {"PYBOT_WORLD_TOKEN": "w"}, run)
         assert c.ok is (not failed) and c.lines == ["manifest ok"]
     assert calls[:2] == ["http://node7:7860/healthz", ("http://node7:7860", "w")]
+
+
+def test_harbor_world_checks_the_manifest_with_the_resource_token(tmp_path, respx_mock):
+    url = "https://world.example"
+    world = {"url": url, "token_env": "RUN_WORLD_TOKEN", "transport": "http"}
+    role = {"harbor": {**HB["harbor"], "resources": {"world": world}}}
+    spec = make_spec(lead=role, helper=role)
+    health = respx_mock.get(url + "/healthz").respond(200)
+    manifest = respx_mock.get(url + "/manifest").respond(401)
+
+    check = rundir.check_world(spec, {"RUN_WORLD_TOKEN": "wrong"}, tmp_path)
+
+    assert check.ok is False and "401" in check.lines[0]
+    assert health.call_count == manifest.call_count == 1
+    assert manifest.calls[0].request.headers["X-World-Token"] == "wrong"
 
 
 def test_run_dir_resolution(tmp_path, monkeypatch):
